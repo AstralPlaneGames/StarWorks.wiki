@@ -57,7 +57,7 @@
 
 ```bash
 # Clone or get the StarWorks framework
-git clone https://github.com/MoonsideGames/starworks.git
+git clone https://github.com/AstralPlaneGames/StarWorks.git
 
 # Create a new console app project
 dotnet new console -n MyGameProject
