@@ -57,7 +57,7 @@
 
 ```bash
 # 克隆或获取 StarWorks 框架
-git clone https://github.com/MoonsideGames/starworks.git
+git clone https://github.com/AstralPlaneGames/StarWorks.git
 
 # 创建新的控制台应用项目
 dotnet new console -n MyGameProject
