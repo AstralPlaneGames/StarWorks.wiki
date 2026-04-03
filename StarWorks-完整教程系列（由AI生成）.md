@@ -100,6 +100,7 @@ namespace MyGame;
 class MyFirstGame : Game
 {
     public MyFirstGame() : base(
+        new AppInfo("com.mygame.studio", "MyFirstGame"),
         new WindowCreateInfo
         {
             WindowWidth = 1280,
@@ -108,8 +109,8 @@ class MyFirstGame : Game
             ScreenMode = ScreenMode.Windowed,
             PresentMode = PresentMode.Mailbox  // 或 Immediate、Fifo
         },
-        AudioDeviceCreateInfo.Default(),
-        frameLimiterSettings: new FramePacingSettings()
+        new FramePacingSettings(),
+        ShaderFormat.SPIRV | ShaderFormat.DXIL | ShaderFormat.MSL | ShaderFormat.DXBC
     )
     {
     }
@@ -223,62 +224,66 @@ class TriangleGame : Game
     Buffer VertexBuffer;
     Buffer IndexBuffer;
 
-    struct PositionColorVertex
+    struct PositionColorVertex : IVertexType
     {
         public Vector3 Position;
         public Color Color;
 
-        public static VertexElementDescription[] VertexElements => new VertexElementDescription[]
-        {
-            new VertexElementDescription
-            {
-                Slot = 0,
-                Format = VertexElementFormat.Vector3,
-                Name = "POSITION",
-                Offset = 0
-            },
-            new VertexElementDescription
-            {
-                Slot = 0,
-                Format = VertexElementFormat.Color,
-                Name = "COLOR",
-                Offset = 12
-            }
-        };
+        public static VertexElementFormat[] Formats { get; } =
+        [
+            VertexElementFormat.Float3,
+            VertexElementFormat.Ubyte4Norm
+        ];
+
+        public static uint[] Offsets { get; } =
+        [
+            0,
+            12
+        ];
     }
 
     public override void Init()
     {
         // 加载着色器
-        Shader vertShader = Shader.Create(
+        Shader vertShader = ShaderCross.Create(
             GraphicsDevice,
             RootTitleStorage,
             "triangle.vert",
-            ShaderStage.Vertex,
-            ShaderCross.ShaderFormat.HLSL
+            "main",
+            ShaderCross.ShaderFormat.HLSL,
+            ShaderStage.Vertex
         );
 
-        Shader fragShader = Shader.Create(
+        Shader fragShader = ShaderCross.Create(
             GraphicsDevice,
             RootTitleStorage,
             "triangle.frag",
-            ShaderStage.Fragment,
-            ShaderCross.ShaderFormat.HLSL
+            "main",
+            ShaderCross.ShaderFormat.HLSL,
+            ShaderStage.Fragment
         );
 
         // 创建管道
         GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
         {
-            AttachmentInfo = new GraphicsAttachmentInfo(Window.SwapchainFormat),
+            TargetInfo = new GraphicsPipelineTargetInfo
+            {
+                ColorTargetDescriptions =
+                [
+                    new ColorTargetDescription
+                    {
+                        Format = Window.SwapchainFormat,
+                        BlendState = ColorTargetBlendState.Opaque
+                    }
+                ]
+            },
             VertexShader = vertShader,
             FragmentShader = fragShader,
-            VertexInputState = new VertexInputState(
-                PositionColorVertex.VertexElements
-            ),
-            TopologyState = new GraphicsPipelineTopologyStateCreateInfo
-            {
-                Topology = Topology.TriangleList,
-            }
+            VertexInputState = VertexInputState.CreateSingleBinding<PositionColorVertex>(),
+            PrimitiveType = PrimitiveType.TriangleList,
+            RasterizerState = RasterizerState.CCW_CullNone,
+            MultisampleState = MultisampleState.None,
+            DepthStencilState = DepthStencilState.Disable
         };
 
         Pipeline = GraphicsPipeline.Create(GraphicsDevice, pipelineInfo);
@@ -427,30 +432,22 @@ new FramePacingSettings
 ```csharp
 using System.Numerics;
 
-struct PositionColorVertex
+struct PositionColorVertex : IVertexType
 {
     public Vector3 Position;      // 坐标
     public Vector4 Color;         // RGBA 颜色
 
-    public static VertexElementDescription[] Layout => new VertexElementDescription[]
-    {
-        new VertexElementDescription
-        {
-            Slot = 0,
-            Location = 0,
-            Format = VertexElementFormat.Vector3,
-            Name = "POSITION",
-            Offset = 0
-        },
-        new VertexElementDescription
-        {
-            Slot = 0,
-            Location = 1,
-            Format = VertexElementFormat.Vector4,
-            Name = "COLOR",
-            Offset = 12
-        }
-    };
+    public static VertexElementFormat[] Formats { get; } =
+    [
+        VertexElementFormat.Float3,
+        VertexElementFormat.Float4
+    ];
+
+    public static uint[] Offsets { get; } =
+    [
+        0,
+        12
+    ];
 }
 ```
 
@@ -572,11 +569,12 @@ uploader.Upload();
 uploader.Dispose();
 
 // 方法 2：创建空白纹理
-Texture renderTarget = Texture.CreateRenderTarget(
+Texture renderTarget = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     1024,
-    768
+    768,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ColorTarget
 );
 ```
 
@@ -708,7 +706,10 @@ Matrix4x4 viewOrthogonal = Matrix4x4.CreateOrthographicOffCenter(
     0, 1280, 720, 0, 0, -1
 );
 
-RenderPass renderPass = cmdbuf.BeginRenderPass(...);
+Texture swapchainTexture = cmdbuf.AcquireSwapchainTexture(MainWindow);
+RenderPass renderPass = cmdbuf.BeginRenderPass(
+    new ColorTargetInfo(swapchainTexture, Color.Black)
+);
 renderPass.BindGraphicsPipeline(pipeline);
 cmdbuf.PushVertexUniformData(viewOrthogonal);  // 推送数据
 renderPass.DrawPrimitives(3, 1, 0, 0);
@@ -726,53 +727,50 @@ renderPass.DrawPrimitives(3, 1, 0, 0);
 GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 {
     // 输出纹理格式
-    AttachmentInfo = new GraphicsAttachmentInfo(
-        colorFormat: Window.SwapchainFormat,
-        depthStencilFormat: TextureFormat.D32Float
-    ),
+    TargetInfo = new GraphicsPipelineTargetInfo
+    {
+        ColorTargetDescriptions =
+        [
+            new ColorTargetDescription
+            {
+                Format = Window.SwapchainFormat,
+                BlendState = ColorTargetBlendState.Opaque
+            }
+        ],
+        HasDepthStencilTarget = true,
+        DepthStencilFormat = TextureFormat.D32Float
+    },
 
     // 着色器
     VertexShader = vertShader,
     FragmentShader = fragShader,
 
     // 顶点输入布局
-    VertexInputState = new VertexInputState(
-        PositionColorVertex.VertexElements
-    ),
+    VertexInputState = VertexInputState.CreateSingleBinding<PositionColorVertex>(),
 
     // 拓扑结构
-    TopologyState = new GraphicsPipelineTopologyStateCreateInfo
-    {
-        Topology = Topology.TriangleList,
-        PrimitiveRestartEnable = false
-    },
+    PrimitiveType = PrimitiveType.TriangleList,
 
     // 光栅化状态
-    RasterizerState = new GraphicsPipelineRasterizerStateCreateInfo
+    RasterizerState = new RasterizerState
     {
         CullMode = CullMode.Back,              // 背面剔除
-        CCWFrontFace = true,                    // 逆时针为前面
-        FillMode = FillMode.Fill,               // 填充模式
-        DepthOffsetEnable = false
+        FrontFace = FrontFace.CounterClockwise,
+        FillMode = FillMode.Fill               // 填充模式
     },
 
     // 深度/模板测试
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    DepthStencilState = new DepthStencilState
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = true,
+        EnableDepthTest = true,
+        EnableDepthWrite = true,
         CompareOp = CompareOp.LessOrEqual
     },
 
-    // 颜色混合
-    ColorBlendState = new GraphicsPipelineColorBlendStateCreateInfo(
-        new ColorBlendAttachmentState()
-    ),
-
     // 多采样
-    MultisampleState = new GraphicsPipelineMultisampleStateCreateInfo
+    MultisampleState = new MultisampleState
     {
-        Samples = SampleCount.One,
+        SampleCount = SampleCount.One,
         SampleMask = 0xffffffff
     }
 };
@@ -789,15 +787,15 @@ GraphicsPipeline pipeline = GraphicsPipeline.Create(
 // 不透明物体管道
 var opaquePipelineInfo = new GraphicsPipelineCreateInfo
 {
-    RasterizerState = new GraphicsPipelineRasterizerStateCreateInfo
+    RasterizerState = new RasterizerState
     {
         CullMode = CullMode.Back,
         FillMode = FillMode.Fill
     },
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    DepthStencilState = new DepthStencilState
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = true,
+        EnableDepthTest = true,
+        EnableDepthWrite = true,
         CompareOp = CompareOp.LessOrEqual
     },
     // ...
@@ -806,22 +804,23 @@ var opaquePipelineInfo = new GraphicsPipelineCreateInfo
 // 透明物体管道（关闭深度写入）
 var transparentPipelineInfo = new GraphicsPipelineCreateInfo
 {
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    DepthStencilState = new DepthStencilState
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = false,  // 不写入深度
+        EnableDepthTest = true,
+        EnableDepthWrite = false,  // 不写入深度
         CompareOp = CompareOp.LessOrEqual
     },
-    ColorBlendState = new GraphicsPipelineColorBlendStateCreateInfo(
-        new ColorBlendAttachmentState
-        {
-            BlendEnable = true,
-            ColorBlendOp = BlendOp.Add,
-            SrcColorBlendFactor = BlendFactor.SrcAlpha,
-            DstColorBlendFactor = BlendFactor.OneMinusSrcAlpha,
-            // ...
-        }
-    ),
+    TargetInfo = new GraphicsPipelineTargetInfo
+    {
+        ColorTargetDescriptions =
+        [
+            new ColorTargetDescription
+            {
+                Format = Window.SwapchainFormat,
+                BlendState = ColorTargetBlendState.NonPremultipliedAlphaBlend
+            }
+        ]
+    },
     // ...
 };
 ```
@@ -880,7 +879,13 @@ for (int i = 0; i < SPRITE_COUNT; i++)
 
 ```csharp
 // 使用 ComputePipeline 在 GPU 上处理精灵变换
-ComputePipeline computePipeline = ComputePipeline.Create(...)
+ComputePipeline computePipeline = ShaderCross.Create(
+    GraphicsDevice,
+    RootTitleStorage,
+    "SpriteTransform.comp",
+    "main",
+    ShaderCross.ShaderFormat.SPIRV
+);
 ComputePass computePass = cmdbuf.BeginComputePass();
 computePass.BindComputePipeline(computePipeline);
 // 绑定数据和执行计算...
@@ -985,32 +990,42 @@ Texture cubemap = resourceUploader.CreateTextureCubeFromCompressed(
 
 ```csharp
 // 创建带深度的渲染目标
-Texture depthTexture = Texture.CreateRenderTarget(
+Texture depthTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.D32Float,
     1280,
-    720
+    720,
+    TextureFormat.D32Float,
+    TextureUsageFlags.DepthStencilTarget
 );
 
 // 在管道中指定深度格式
 GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 {
-    AttachmentInfo = new GraphicsAttachmentInfo(
-        Window.SwapchainFormat,
-        depthTexture.Format
-    ),
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    TargetInfo = new GraphicsPipelineTargetInfo
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = true,
+        ColorTargetDescriptions =
+        [
+            new ColorTargetDescription
+            {
+                Format = Window.SwapchainFormat,
+                BlendState = ColorTargetBlendState.Opaque
+            }
+        ],
+        HasDepthStencilTarget = true,
+        DepthStencilFormat = depthTexture.Format
+    },
+    DepthStencilState = new DepthStencilState
+    {
+        EnableDepthTest = true,
+        EnableDepthWrite = true,
         CompareOp = CompareOp.LessOrEqual  // 通常用 Less 或 LessOrEqual
     }
 };
 
 // 渲染时指定深度附件
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    colorTargetInfo: new ColorTargetInfo(swapchainTexture, Color.Black),
-    depthStencilTargetInfo: new DepthStencilTargetInfo(depthTexture)
+    new DepthStencilTargetInfo(depthTexture, 1f),
+    new ColorTargetInfo(swapchainTexture, Color.Black)
 );
 ```
 
@@ -1020,9 +1035,9 @@ RenderPass renderPass = cmdbuf.BeginRenderPass(
 
 ```csharp
 // 管道中启用模板操作
-DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+DepthStencilState = new DepthStencilState
 {
-    StencilTestEnable = true,
+    EnableStencilTest = true,
     FrontStencilState = new StencilOpState
     {
         CompareOp = CompareOp.Always,
@@ -1066,20 +1081,21 @@ void main()
 
 ```csharp
 // MSAA 纹理
-Texture msaaTexture = Texture.CreateRenderTarget(
+Texture msaaTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     1280,
     720,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ColorTarget,
     sampleCount: SampleCount.Eight  // 8 倍采样
 );
 
 // 管道配置
 GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 {
-    MultisampleState = new GraphicsPipelineMultisampleStateCreateInfo
+    MultisampleState = new MultisampleState
     {
-        Samples = SampleCount.Eight,
+        SampleCount = SampleCount.Eight,
         SampleMask = 0xffffffff
     },
     // ...
@@ -1087,24 +1103,25 @@ GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 
 // 渲染
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    new ColorTargetInfo(msaaTexture, ...)
+    new ColorTargetInfo(msaaTexture, Color.Black)
 );
 ```
 
 #### MSAA 与深度
 
 ```csharp
-Texture msaaDepthTexture = Texture.CreateRenderTarget(
+Texture msaaDepthTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.D32Float,
     1280,
     720,
+    TextureFormat.D32Float,
+    TextureUsageFlags.DepthStencilTarget,
     sampleCount: SampleCount.Eight
 );
 
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    colorTargetInfo: new ColorTargetInfo(msaaTexture, ...),
-    depthStencilTargetInfo: new DepthStencilTargetInfo(msaaDepthTexture)
+    new DepthStencilTargetInfo(msaaDepthTexture, 1f),
+    new ColorTargetInfo(msaaTexture, Color.Black)
 );
 ```
 
@@ -1136,26 +1153,21 @@ void main()
 #### 在 C# 中创建计算管道
 
 ```csharp
-Shader computeShader = Shader.Create(
+ComputePipeline computePipeline = ShaderCross.Create(
     GraphicsDevice,
     RootTitleStorage,
     "ComputeShader.comp",
     "main",
-    ShaderCross.ShaderFormat.SPIRV,
-    ShaderStage.Compute
-);
-
-ComputePipeline computePipeline = ComputePipeline.Create(
-    GraphicsDevice,
-    computeShader
+    ShaderCross.ShaderFormat.SPIRV
 );
 
 // 创建目标纹理
-Texture targetTexture = Texture.CreateRenderTarget(
+Texture targetTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     1024,
-    1024
+    1024,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ComputeStorageWrite
 );
 
 // 执行计算
@@ -1163,7 +1175,7 @@ CommandBuffer cmdbuf = GraphicsDevice.AcquireCommandBuffer();
 ComputePass computePass = cmdbuf.BeginComputePass();
 
 computePass.BindComputePipeline(computePipeline);
-computePass.BindComputeTextures(new Texture[] { targetTexture });
+computePass.BindStorageTextures(targetTexture);
 computePass.Dispatch(1024 / 16, 1024 / 16, 1);  // 分组数
 
 cmdbuf.EndComputePass(computePass);
@@ -1180,16 +1192,17 @@ GraphicsDevice.Submit(cmdbuf);
 
 ```csharp
 // 创建渲染纹理（2D）
-Texture renderTexture2D = Texture.CreateRenderTarget(
+Texture renderTexture2D = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     512,
-    512
+    512,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ColorTarget | TextureUsageFlags.Sampler
 );
 
 // 渲染到纹理
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    colorTargetInfo: new ColorTargetInfo(renderTexture2D, Color.Black)
+    new ColorTargetInfo(renderTexture2D, Color.Black)
 );
 
 renderPass.BindGraphicsPipeline(pipeline);
@@ -1206,20 +1219,23 @@ cmdbuf.EndRenderPass(renderPass);
 
 ```csharp
 // 创建立方体贴图
-Texture cubemap = Texture.CreateRenderTarget(
+Texture cubemap = Texture.CreateCube(
     GraphicsDevice,
+    512,
     TextureFormat.R8G8B8A8Unorm,
-    512,
-    512,
-    isCube: true
+    TextureUsageFlags.ColorTarget | TextureUsageFlags.Sampler
 );
 
 // 为立方体的 6 个面分别渲染
 for (int i = 0; i < 6; i++)
 {
+    var colorTargetInfo = new ColorTargetInfo(cubemap, Color.Black)
+    {
+        LayerOrDepthPlane = (uint)i
+    };
+
     RenderPass renderPass = cmdbuf.BeginRenderPass(
-        colorTargetInfo: new ColorTargetInfo(cubemap, Color.Black),
-        cubeFace: (CubeFace)i
+        colorTargetInfo
     );
     // 渲染该面...
     cmdbuf.EndRenderPass(renderPass);
@@ -1239,9 +1255,6 @@ for (int i = 0; i < 6; i++)
 ```csharp
 public override void Update(TimeSpan delta)
 {
-    // 获取当前帧的键盘状态
-    KeyCode[] pressedKeys = Inputs.Keyboard.GetPressedKeys();
-
     // 检查特定按键
     if (Inputs.Keyboard.IsPressed(KeyCode.Escape))
     {
@@ -1268,25 +1281,12 @@ public override void Update(TimeSpan delta)
 }
 ```
 
-#### 键盘事件
+#### 文本输入事件
 
 ```csharp
 public override void Init()
 {
-    // 订阅键盘事件
-    Inputs.Keyboard.KeyDown += OnKeyDown;
-    Inputs.Keyboard.KeyUp += OnKeyUp;
-    Inputs.Keyboard.TextInput += OnTextInput;
-}
-
-private void OnKeyDown(KeyCode key)
-{
-    Logger.LogInfo($"Key pressed: {key}");
-}
-
-private void OnKeyUp(KeyCode key)
-{
-    Logger.LogInfo($"Key released: {key}");
+    Inputs.TextInput += OnTextInput;
 }
 
 private void OnTextInput(char inputChar)
@@ -1296,9 +1296,7 @@ private void OnTextInput(char inputChar)
 
 public override void Destroy()
 {
-    Inputs.Keyboard.KeyDown -= OnKeyDown;
-    Inputs.Keyboard.KeyUp -= OnKeyUp;
-    Inputs.Keyboard.TextInput -= OnTextInput;
+    Inputs.TextInput -= OnTextInput;
 }
 ```
 
@@ -1312,10 +1310,11 @@ public override void Destroy()
 public override void Update(TimeSpan delta)
 {
     // 获取鼠标位置（相对于窗口）
-    (int x, int y) = Inputs.Mouse.Position;
+    int x = Inputs.Mouse.X;
+    int y = Inputs.Mouse.Y;
 
     // 滚轮
-    int wheelDelta = Inputs.Mouse.WheelDelta;
+    int wheelDelta = Inputs.Mouse.Wheel;
     if (wheelDelta > 0)
     {
         cameraDistance -= zoomSpeed * (float)delta.TotalSeconds;
@@ -1326,19 +1325,20 @@ public override void Update(TimeSpan delta)
     }
 
     // 按钮
-    if (Inputs.Mouse.IsPressed(MouseButton.Left))
+    if (Inputs.Mouse.LeftButton.IsPressed)
     {
         // 左键按下
     }
 
-    if (Inputs.Mouse.IsPressed(MouseButton.Right))
+    if (Inputs.Mouse.RightButton.IsPressed)
     {
         // 右键按下
     }
 
     // 相对鼠标模式（FPS 游戏）
-    Window.SetRelativeMouseMode(true);
-    (int relX, int relY) = Inputs.Mouse.RelativePosition;
+    Inputs.Mouse.SetRelativeMode(MainWindow, true);
+    int relX = Inputs.Mouse.DeltaX;
+    int relY = Inputs.Mouse.DeltaY;
 }
 ```
 
@@ -1348,30 +1348,32 @@ public override void Update(TimeSpan delta)
 public override void Update(TimeSpan delta)
 {
     // 检查连接的游戏手柄
-    if (!Inputs.Gamepad.IsConnected(0))
+    if (!Inputs.GamepadExists(0))
     {
         return;  // 手柄 0 未连接
     }
 
+    var gamepad = Inputs.GetGamepad(0);
+
     // 摇杆
-    float leftStickX = Inputs.Gamepad.GetAxis(0, GamepadAxis.LeftX);
-    float leftStickY = Inputs.Gamepad.GetAxis(0, GamepadAxis.LeftY);
+    float leftStickX = gamepad.LeftX.Value;
+    float leftStickY = gamepad.LeftY.Value;
     
     // 应用死区
     if (MathF.Abs(leftStickX) < 0.1f) leftStickX = 0;
     if (MathF.Abs(leftStickY) < 0.1f) leftStickY = 0;
 
     // 触发器
-    float leftTrigger = Inputs.Gamepad.GetAxis(0, GamepadAxis.LeftTrigger);
-    float rightTrigger = Inputs.Gamepad.GetAxis(0, GamepadAxis.RightTrigger);
+    float leftTrigger = gamepad.TriggerLeft.Value;
+    float rightTrigger = gamepad.TriggerRight.Value;
 
     // 按钮
-    if (Inputs.Gamepad.IsPressed(0, GamepadButton.Start))
+    if (gamepad.Start.IsPressed)
     {
         PauseGame();
     }
 
-    if (Inputs.Gamepad.IsPressed(0, GamepadButton.A))
+    if (gamepad.South.IsPressed)
     {
         Jump();
     }
@@ -1387,42 +1389,32 @@ public override void Update(TimeSpan delta)
 ```csharp
 public class InputManager
 {
-    private Dictionary<string, VirtualButtons> virtualButtons;
+    private readonly Dictionary<string, Func<bool>> actions;
+    private readonly Inputs inputs;
 
     public InputManager(Inputs inputs)
     {
-        virtualButtons = new Dictionary<string, VirtualButtons>
+        this.inputs = inputs;
+
+        actions = new Dictionary<string, Func<bool>>
         {
-            { "Move_Forward", new VirtualButtons(new KeyCode[] { KeyCode.W }) },
-            { "Move_Backward", new VirtualButtons(new KeyCode[] { KeyCode.S }) },
-            { "Move_Left", new VirtualButtons(new KeyCode[] { KeyCode.A }) },
-            { "Move_Right", new VirtualButtons(new KeyCode[] { KeyCode.D }) },
-            { "Jump", new VirtualButtons(
-                new KeyCode[] { KeyCode.Space },
-                new GamepadButton[] { GamepadButton.A }
-            )},
+            { "Move_Forward", () => inputs.Keyboard.IsDown(KeyCode.W) || inputs.GetGamepad(0).DpadUp.IsDown },
+            { "Move_Backward", () => inputs.Keyboard.IsDown(KeyCode.S) || inputs.GetGamepad(0).DpadDown.IsDown },
+            { "Move_Left", () => inputs.Keyboard.IsDown(KeyCode.A) || inputs.GetGamepad(0).DpadLeft.IsDown },
+            { "Move_Right", () => inputs.Keyboard.IsDown(KeyCode.D) || inputs.GetGamepad(0).DpadRight.IsDown },
+            { "Jump", () => inputs.Keyboard.IsPressed(KeyCode.Space) || inputs.GetGamepad(0).South.IsPressed },
         };
     }
 
     public bool IsPressed(string actionName)
     {
-        return virtualButtons[actionName].IsPressed;
-    }
-
-    public void Update()
-    {
-        foreach (var vButton in virtualButtons.Values)
-        {
-            vButton.Update();
-        }
+        return actions[actionName]();
     }
 }
 
 // 使用
 public override void Update(TimeSpan delta)
 {
-    inputManager.Update();
-
     if (inputManager.IsPressed("Move_Forward"))
     {
         MoveForward();
@@ -1447,9 +1439,10 @@ public override void Update(TimeSpan delta)
 class MyGame : Game
 {
     public MyGame() : base(
+        new AppInfo("com.mygame.studio", "MyGame"),
         new WindowCreateInfo { /* ... */ },
-        AudioDeviceCreateInfo.Default(),  // 使用默认音频设备
-        // ...
+        new FramePacingSettings(),
+        ShaderFormat.SPIRV | ShaderFormat.DXIL | ShaderFormat.MSL | ShaderFormat.DXBC
     ) { }
 }
 ```
@@ -1457,77 +1450,56 @@ class MyGame : Game
 #### 加载和播放声音
 
 ```csharp
-// 加载声音文件
-AudioBuffer soundEffect = new AudioBuffer(
+// 加载 WAV 音频
+AudioBuffer soundEffect = AudioDataWav.CreateBuffer(
     AudioDevice,
     RootTitleStorage,
-    "Assets/Sounds/jump.ogg"
+    "Assets/Sounds/jump.wav"
 );
 
-// 创建音源并播放
-SourceVoice sourceVoice = AudioDevice.CreateSourceVoice(soundEffect);
+PersistentVoice sourceVoice = PersistentVoice.Create(AudioDevice, soundEffect.Format);
+sourceVoice.Submit(soundEffect);
 sourceVoice.Play();
 ```
 
 #### 音频缓冲和流式播放
 
 ```csharp
-// 背景音乐（流式）
-SourceVoice musicVoice = AudioDevice.CreateSourceVoice(
-    AudioFormat.Stereo, 44100
-);
+AudioDataOgg musicData = AudioDataOgg.Create(AudioDevice);
+musicData.Open(RootTitleStorage, "Assets/Music/background.ogg");
 
-// 加载 OGG 音乐
-AudioBuffer musicBuffer = new AudioBuffer(
-    AudioDevice,
-    RootTitleStorage,
-    "Assets/Music/background.ogg",
-    isStream: true  // 流式加载
-);
-
-musicVoice.SubmitBuffer(musicBuffer);
+PersistentVoice musicVoice = PersistentVoice.Create(AudioDevice, musicData.Format);
+musicData.SendTo(musicVoice);
 musicVoice.Play();
 
 // 音量控制
-musicVoice.Volume = 0.8f;  // 0-1 范围
+musicVoice.SetVolume(0.8f);
 ```
 
 #### 音效混音
 
 ```csharp
-// 创建混音轨道
-SubmixVoice effectsSubmix = AudioDevice.CreateSubmixVoice();
-effectsSubmix.Volume = 0.7f;
+SubmixVoice effectsSubmix = new SubmixVoice(
+    AudioDevice,
+    sourceChannelCount: 2,
+    sampleRate: 44100,
+    processingStage: 0
+);
+effectsSubmix.SetVolume(0.7f);
 
-// 路由不同类别的音效
-SourceVoice jumpSFX = AudioDevice.CreateSourceVoice();
-jumpSFX.SetOutputVoices(new SendDescriptor[] 
-{
-    new SendDescriptor { SubmixVoice = effectsSubmix }
-});
+PersistentVoice jumpSFX = PersistentVoice.Create(AudioDevice, soundEffect.Format);
+jumpSFX.SetOutputVoice(effectsSubmix);
 ```
 
 #### 音频淡入淡出
 
 ```csharp
-// 创建音频补间效果
-AudioTween volumeTween = new AudioTween(
-    sourceVoice,
-    AudioTween.Property.Volume,
-    startValue: 0f,
-    endValue: 1f,
+// 使用 Voice 内建的补间
+sourceVoice.SetVolume(
+    targetValue: 1f,
     duration: 2f,
-    easing: EasingType.Linear
+    easingFunction: MoonWorks.Math.Easing.Function.Linear
 );
-
-// 在更新中处理
-public override void Update(TimeSpan delta)
-{
-    if (volumeTween.Update((float)delta.TotalSeconds))
-    {
-        // 补间完成
-    }
-}
 ```
 
 ---
@@ -1555,14 +1527,11 @@ AudioEmitter emitter = new AudioEmitter
     Velocity = enemyVelocity
 };
 
-// 计算 3D 音效参数
-SourceVoice enemySound = AudioDevice.CreateSourceVoice(...);
-AudioListener.CalculateEffectiveParameters(
-    listener,
-    emitter,
-    out var outputMatrix
-);
-enemySound.SetOutputMatrix(outputMatrix);
+// 计算并应用 3D 音效参数
+AudioBuffer monoSfx = AudioDataWav.CreateBuffer(AudioDevice, RootTitleStorage, "Assets/Sounds/enemy_mono.wav");
+PersistentVoice enemySound = PersistentVoice.Create(AudioDevice, monoSfx.Format);
+enemySound.Submit(monoSfx, loop: true);
+enemySound.Apply3D(listener, emitter);
 ```
 
 ---
@@ -1573,22 +1542,16 @@ enemySound.SetOutputMatrix(outputMatrix);
 
 ```csharp
 // 加载视频文件
-VideoAV1 video = new VideoAV1(
+VideoAV1 video = VideoAV1.Create(
+    GraphicsDevice,
     VideoDevice,
     RootTitleStorage,
-    "Assets/Videos/intro.ogv"
+    "Assets/Videos/intro.obu",
+    25
 );
 
-// 获取视频帧
-YUVFramebuffer yuvFramebuffer = video.GetFrame();
-
-// 创建渲染纹理用于显示 YUV 帧
-Texture yuvTexture = Texture.CreateRenderTarget(
-    GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
-    yuvFramebuffer.Width,
-    yuvFramebuffer.Height
-);
+video.Load(loop: false);
+video.Play();
 ```
 
 #### 视频同步
@@ -1599,15 +1562,7 @@ private VideoAV1 video;
 
 public override void Update(TimeSpan delta)
 {
-    videoTime += delta.TotalSeconds;
-
-    // 跟踪视频时间
-    video.UpdateFrame(videoTime);
-
-    if (video.IsFinished)
-    {
-        // 视频播放完毕
-    }
+    video.Update(delta);
 }
 ```
 
@@ -1628,16 +1583,19 @@ public override void Init()
 {
     primaryWindow = MainWindow;
 
-    // 声明额外窗口
-    secondaryWindow = Window.ClaimWindow(
+    // 创建并声明额外窗口
+    secondaryWindow = new Window(
         new WindowCreateInfo
         {
             WindowWidth = 800,
             WindowHeight = 600,
             WindowTitle = "Editor Window",
             ScreenMode = ScreenMode.Windowed
-        }
+        },
+        0
     );
+
+    GraphicsDevice.ClaimWindow(secondaryWindow);
 }
 
 public override void Draw(double alpha)
@@ -1657,8 +1615,8 @@ public override void Draw(double alpha)
 
 public override void Destroy()
 {
-    // 取消声明窗口
-    Window.UnclaimWindow(secondaryWindow);
+    GraphicsDevice.UnclaimWindow(secondaryWindow);
+    secondaryWindow.Dispose();
 }
 ```
 
@@ -1669,37 +1627,31 @@ public override void Destroy()
 #### TitleStorage 和 UserStorage
 
 ```csharp
-// TitleStorage：应用资源目录（只读）
-var files = RootTitleStorage.GetFilesInDirectory("Assets/Textures");
-foreach (string file in files)
+// TitleStorage：只读文件读取
+if (RootTitleStorage.GetFileSize("Assets/Shaders/basic.vert", out ulong shaderSize))
 {
-    Logger.LogInfo($"Found texture: {file}");
+    byte[] shaderBytes = new byte[(int)shaderSize];
+    RootTitleStorage.ReadFile("Assets/Shaders/basic.vert", shaderBytes);
 }
-
-// 读取内容
-byte[] fileData = RootTitleStorage.ReadAllBytes("Assets/Shaders/basic.vert");
-
-// UserStorage：用户数据目录（可读写）
-// 保存游戏
-byte[] saveGameData = SerializeSaveGame();
-UserStorage.WriteAllBytes("SaveGames/game_slot_1.sav", saveGameData);
-
-// 读取游戏
-byte[] loadedData = UserStorage.ReadAllBytes("SaveGames/game_slot_1.sav");
-LoadGame(loadedData);
 ```
 
 #### 异步文件操作
 
 ```csharp
-// 异步读写
-ResultToken readToken = UserStorage.ReadAllBytesAsync("SaveGames/game.sav");
+using System.Runtime.InteropServices;
+
+CommandBuffer storageCmd = UserStorage.AcquireCommandBuffer();
+ResultToken readToken = storageCmd.ReadFile("SaveGames/game.sav");
+UserStorage.Submit(storageCmd);
 
 public override void Update(TimeSpan delta)
 {
-    if (readToken.IsComplete)
+    if (readToken.Result == Result.Success)
     {
-        byte[] data = readToken.GetResult<byte[]>();
+        byte[] data = new byte[(int)readToken.Size];
+        Marshal.Copy(readToken.Buffer, data, 0, data.Length);
+        unsafe { NativeMemory.Free((void*)readToken.Buffer); }
+        UserStorage.ReleaseToken(readToken);
         LoadGameData(data);
     }
 }
@@ -1719,7 +1671,7 @@ foreach (var obj in gameObjects)
 {
     renderPass.BindGraphicsPipeline(pipeline);
     renderPass.BindVertexBuffers(obj.VertexBuffer);
-    renderPass.DrawPrimitives(...);  // 多次调用
+    renderPass.DrawPrimitives(obj.VertexCount, 1, 0, 0);  // 多次调用
 }
 
 // 好：使用实例化或批处理
@@ -1731,7 +1683,7 @@ foreach (var obj in gameObjects)
 }
 
 // 使用 InstanceCount > 1 和 Uniform Buffer
-renderPass.DrawPrimitives(vertexCount, instanceCount: transforms.Count, ...)
+renderPass.DrawPrimitives(vertexCount, (uint)transforms.Count, 0, 0)
 ```
 
 #### 缓冲区复用
@@ -1885,4 +1837,3 @@ vec4 color = texture(MainTexture, uv);
 **最后更新**: 2026年4月1日  
 **版本**: 1.0  
 **维护者**: StarWorks 社区
-
