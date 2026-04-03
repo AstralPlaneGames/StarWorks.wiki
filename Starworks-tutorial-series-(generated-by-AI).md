@@ -100,6 +100,7 @@ namespace MyGame;
 class MyFirstGame : Game
 {
     public MyFirstGame() : base(
+        new AppInfo("com.mygame.studio", "MyFirstGame"),
         new WindowCreateInfo
         {
             WindowWidth = 1280,
@@ -108,8 +109,8 @@ class MyFirstGame : Game
             ScreenMode = ScreenMode.Windowed,
             PresentMode = PresentMode.Mailbox  // or Immediate, Fifo
         },
-        AudioDeviceCreateInfo.Default(),
-        frameLimiterSettings: new FramePacingSettings()
+        new FramePacingSettings(),
+        ShaderFormat.SPIRV | ShaderFormat.DXIL | ShaderFormat.MSL | ShaderFormat.DXBC
     )
     {
     }
@@ -223,62 +224,66 @@ class TriangleGame : Game
     Buffer VertexBuffer;
     Buffer IndexBuffer;
 
-    struct PositionColorVertex
+    struct PositionColorVertex : IVertexType
     {
         public Vector3 Position;
         public Color Color;
 
-        public static VertexElementDescription[] VertexElements => new VertexElementDescription[]
-        {
-            new VertexElementDescription
-            {
-                Slot = 0,
-                Format = VertexElementFormat.Vector3,
-                Name = "POSITION",
-                Offset = 0
-            },
-            new VertexElementDescription
-            {
-                Slot = 0,
-                Format = VertexElementFormat.Color,
-                Name = "COLOR",
-                Offset = 12
-            }
-        };
+        public static VertexElementFormat[] Formats { get; } =
+        [
+            VertexElementFormat.Float3,
+            VertexElementFormat.Ubyte4Norm
+        ];
+
+        public static uint[] Offsets { get; } =
+        [
+            0,
+            12
+        ];
     }
 
     public override void Init()
     {
         // Load shaders
-        Shader vertShader = Shader.Create(
+        Shader vertShader = ShaderCross.Create(
             GraphicsDevice,
             RootTitleStorage,
             "triangle.vert",
-            ShaderStage.Vertex,
-            ShaderCross.ShaderFormat.HLSL
+            "main",
+            ShaderCross.ShaderFormat.HLSL,
+            ShaderStage.Vertex
         );
 
-        Shader fragShader = Shader.Create(
+        Shader fragShader = ShaderCross.Create(
             GraphicsDevice,
             RootTitleStorage,
             "triangle.frag",
-            ShaderStage.Fragment,
-            ShaderCross.ShaderFormat.HLSL
+            "main",
+            ShaderCross.ShaderFormat.HLSL,
+            ShaderStage.Fragment
         );
 
         // Create pipeline
         GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
         {
-            AttachmentInfo = new GraphicsAttachmentInfo(Window.SwapchainFormat),
+            TargetInfo = new GraphicsPipelineTargetInfo
+            {
+                ColorTargetDescriptions =
+                [
+                    new ColorTargetDescription
+                    {
+                        Format = Window.SwapchainFormat,
+                        BlendState = ColorTargetBlendState.Opaque
+                    }
+                ]
+            },
             VertexShader = vertShader,
             FragmentShader = fragShader,
-            VertexInputState = new VertexInputState(
-                PositionColorVertex.VertexElements
-            ),
-            TopologyState = new GraphicsPipelineTopologyStateCreateInfo
-            {
-                Topology = Topology.TriangleList,
-            }
+            VertexInputState = VertexInputState.CreateSingleBinding<PositionColorVertex>(),
+            PrimitiveType = PrimitiveType.TriangleList,
+            RasterizerState = RasterizerState.CCW_CullNone,
+            MultisampleState = MultisampleState.None,
+            DepthStencilState = DepthStencilState.Disable
         };
 
         Pipeline = GraphicsPipeline.Create(GraphicsDevice, pipelineInfo);
@@ -427,30 +432,22 @@ For GPU rendering, vertex data must live in GPU memory rather than CPU memory. B
 ```csharp
 using System.Numerics;
 
-struct PositionColorVertex
+struct PositionColorVertex : IVertexType
 {
     public Vector3 Position;      // position
     public Vector4 Color;         // RGBA color
 
-    public static VertexElementDescription[] Layout => new VertexElementDescription[]
-    {
-        new VertexElementDescription
-        {
-            Slot = 0,
-            Location = 0,
-            Format = VertexElementFormat.Vector3,
-            Name = "POSITION",
-            Offset = 0
-        },
-        new VertexElementDescription
-        {
-            Slot = 0,
-            Location = 1,
-            Format = VertexElementFormat.Vector4,
-            Name = "COLOR",
-            Offset = 12
-        }
-    };
+    public static VertexElementFormat[] Formats { get; } =
+    [
+        VertexElementFormat.Float3,
+        VertexElementFormat.Float4
+    ];
+
+    public static uint[] Offsets { get; } =
+    [
+        0,
+        12
+    ];
 }
 ```
 
@@ -572,11 +569,12 @@ uploader.Upload();
 uploader.Dispose();
 
 // Method 2: Create an empty texture
-Texture renderTarget = Texture.CreateRenderTarget(
+Texture renderTarget = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     1024,
-    768
+    768,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ColorTarget
 );
 ```
 
@@ -708,7 +706,10 @@ Matrix4x4 viewOrthogonal = Matrix4x4.CreateOrthographicOffCenter(
     0, 1280, 720, 0, 0, -1
 );
 
-RenderPass renderPass = cmdbuf.BeginRenderPass(...);
+Texture swapchainTexture = cmdbuf.AcquireSwapchainTexture(MainWindow);
+RenderPass renderPass = cmdbuf.BeginRenderPass(
+    new ColorTargetInfo(swapchainTexture, Color.Black)
+);
 renderPass.BindGraphicsPipeline(pipeline);
 cmdbuf.PushVertexUniformData(viewOrthogonal);  // push data
 renderPass.DrawPrimitives(3, 1, 0, 0);
@@ -726,53 +727,50 @@ renderPass.DrawPrimitives(3, 1, 0, 0);
 GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 {
     // Output attachment formats
-    AttachmentInfo = new GraphicsAttachmentInfo(
-        colorFormat: Window.SwapchainFormat,
-        depthStencilFormat: TextureFormat.D32Float
-    ),
+    TargetInfo = new GraphicsPipelineTargetInfo
+    {
+        ColorTargetDescriptions =
+        [
+            new ColorTargetDescription
+            {
+                Format = Window.SwapchainFormat,
+                BlendState = ColorTargetBlendState.Opaque
+            }
+        ],
+        HasDepthStencilTarget = true,
+        DepthStencilFormat = TextureFormat.D32Float
+    },
 
     // Shaders
     VertexShader = vertShader,
     FragmentShader = fragShader,
 
     // Vertex input layout
-    VertexInputState = new VertexInputState(
-        PositionColorVertex.VertexElements
-    ),
+    VertexInputState = VertexInputState.CreateSingleBinding<PositionColorVertex>(),
 
     // Topology
-    TopologyState = new GraphicsPipelineTopologyStateCreateInfo
-    {
-        Topology = Topology.TriangleList,
-        PrimitiveRestartEnable = false
-    },
+    PrimitiveType = PrimitiveType.TriangleList,
 
     // Rasterization
-    RasterizerState = new GraphicsPipelineRasterizerStateCreateInfo
+    RasterizerState = new RasterizerState
     {
         CullMode = CullMode.Back,              // back-face culling
-        CCWFrontFace = true,                   // counter-clockwise is front
-        FillMode = FillMode.Fill,              // fill mode
-        DepthOffsetEnable = false
+        FrontFace = FrontFace.CounterClockwise,
+        FillMode = FillMode.Fill               // fill mode
     },
 
     // Depth/stencil
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    DepthStencilState = new DepthStencilState
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = true,
+        EnableDepthTest = true,
+        EnableDepthWrite = true,
         CompareOp = CompareOp.LessOrEqual
     },
 
-    // Color blending
-    ColorBlendState = new GraphicsPipelineColorBlendStateCreateInfo(
-        new ColorBlendAttachmentState()
-    ),
-
     // Multisampling
-    MultisampleState = new GraphicsPipelineMultisampleStateCreateInfo
+    MultisampleState = new MultisampleState
     {
-        Samples = SampleCount.One,
+        SampleCount = SampleCount.One,
         SampleMask = 0xffffffff
     }
 };
@@ -789,15 +787,15 @@ GraphicsPipeline pipeline = GraphicsPipeline.Create(
 // Opaque pipeline
 var opaquePipelineInfo = new GraphicsPipelineCreateInfo
 {
-    RasterizerState = new GraphicsPipelineRasterizerStateCreateInfo
+    RasterizerState = new RasterizerState
     {
         CullMode = CullMode.Back,
         FillMode = FillMode.Fill
     },
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    DepthStencilState = new DepthStencilState
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = true,
+        EnableDepthTest = true,
+        EnableDepthWrite = true,
         CompareOp = CompareOp.LessOrEqual
     },
     // ...
@@ -806,22 +804,23 @@ var opaquePipelineInfo = new GraphicsPipelineCreateInfo
 // Transparent pipeline (disable depth write)
 var transparentPipelineInfo = new GraphicsPipelineCreateInfo
 {
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    DepthStencilState = new DepthStencilState
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = false,
+        EnableDepthTest = true,
+        EnableDepthWrite = false,
         CompareOp = CompareOp.LessOrEqual
     },
-    ColorBlendState = new GraphicsPipelineColorBlendStateCreateInfo(
-        new ColorBlendAttachmentState
-        {
-            BlendEnable = true,
-            ColorBlendOp = BlendOp.Add,
-            SrcColorBlendFactor = BlendFactor.SrcAlpha,
-            DstColorBlendFactor = BlendFactor.OneMinusSrcAlpha,
-            // ...
-        }
-    ),
+    TargetInfo = new GraphicsPipelineTargetInfo
+    {
+        ColorTargetDescriptions =
+        [
+            new ColorTargetDescription
+            {
+                Format = Window.SwapchainFormat,
+                BlendState = ColorTargetBlendState.NonPremultipliedAlphaBlend
+            }
+        ]
+    },
     // ...
 };
 ```
@@ -880,7 +879,13 @@ A more efficient approach is to use compute shaders. See `ComputeSpriteBatchExam
 
 ```csharp
 // Use ComputePipeline to process sprite transforms on GPU
-ComputePipeline computePipeline = ComputePipeline.Create(...)
+ComputePipeline computePipeline = ShaderCross.Create(
+    GraphicsDevice,
+    RootTitleStorage,
+    "SpriteTransform.comp",
+    "main",
+    ShaderCross.ShaderFormat.SPIRV
+);
 ComputePass computePass = cmdbuf.BeginComputePass();
 computePass.BindComputePipeline(computePipeline);
 // Bind data and dispatch...
@@ -985,32 +990,42 @@ Texture cubemap = resourceUploader.CreateTextureCubeFromCompressed(
 
 ```csharp
 // Create a depth render target
-Texture depthTexture = Texture.CreateRenderTarget(
+Texture depthTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.D32Float,
     1280,
-    720
+    720,
+    TextureFormat.D32Float,
+    TextureUsageFlags.DepthStencilTarget
 );
 
 // Specify depth format in pipeline
 GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 {
-    AttachmentInfo = new GraphicsAttachmentInfo(
-        Window.SwapchainFormat,
-        depthTexture.Format
-    ),
-    DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+    TargetInfo = new GraphicsPipelineTargetInfo
     {
-        DepthTestEnable = true,
-        DepthWriteEnable = true,
+        ColorTargetDescriptions =
+        [
+            new ColorTargetDescription
+            {
+                Format = Window.SwapchainFormat,
+                BlendState = ColorTargetBlendState.Opaque
+            }
+        ],
+        HasDepthStencilTarget = true,
+        DepthStencilFormat = depthTexture.Format
+    },
+    DepthStencilState = new DepthStencilState
+    {
+        EnableDepthTest = true,
+        EnableDepthWrite = true,
         CompareOp = CompareOp.LessOrEqual
     }
 };
 
 // Bind depth attachment in render pass
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    colorTargetInfo: new ColorTargetInfo(swapchainTexture, Color.Black),
-    depthStencilTargetInfo: new DepthStencilTargetInfo(depthTexture)
+    new DepthStencilTargetInfo(depthTexture, 1f),
+    new ColorTargetInfo(swapchainTexture, Color.Black)
 );
 ```
 
@@ -1020,9 +1035,9 @@ Stencil buffers are useful for shadows, silhouettes, and masking effects.
 
 ```csharp
 // Enable stencil operations in pipeline
-DepthStencilState = new GraphicsPipelineDepthStencilStateCreateInfo
+DepthStencilState = new DepthStencilState
 {
-    StencilTestEnable = true,
+    EnableStencilTest = true,
     FrontStencilState = new StencilOpState
     {
         CompareOp = CompareOp.Always,
@@ -1066,20 +1081,21 @@ void main()
 
 ```csharp
 // MSAA texture
-Texture msaaTexture = Texture.CreateRenderTarget(
+Texture msaaTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     1280,
     720,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ColorTarget,
     sampleCount: SampleCount.Eight
 );
 
 // Pipeline configuration
 GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 {
-    MultisampleState = new GraphicsPipelineMultisampleStateCreateInfo
+    MultisampleState = new MultisampleState
     {
-        Samples = SampleCount.Eight,
+        SampleCount = SampleCount.Eight,
         SampleMask = 0xffffffff
     },
     // ...
@@ -1087,24 +1103,25 @@ GraphicsPipelineCreateInfo pipelineInfo = new GraphicsPipelineCreateInfo
 
 // Render
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    new ColorTargetInfo(msaaTexture, ...)
+    new ColorTargetInfo(msaaTexture, Color.Black)
 );
 ```
 
 #### MSAA with Depth
 
 ```csharp
-Texture msaaDepthTexture = Texture.CreateRenderTarget(
+Texture msaaDepthTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.D32Float,
     1280,
     720,
+    TextureFormat.D32Float,
+    TextureUsageFlags.DepthStencilTarget,
     sampleCount: SampleCount.Eight
 );
 
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    colorTargetInfo: new ColorTargetInfo(msaaTexture, ...),
-    depthStencilTargetInfo: new DepthStencilTargetInfo(msaaDepthTexture)
+    new DepthStencilTargetInfo(msaaDepthTexture, 1f),
+    new ColorTargetInfo(msaaTexture, Color.Black)
 );
 ```
 
@@ -1136,26 +1153,21 @@ void main()
 #### Creating a Compute Pipeline in C#
 
 ```csharp
-Shader computeShader = Shader.Create(
+ComputePipeline computePipeline = ShaderCross.Create(
     GraphicsDevice,
     RootTitleStorage,
     "ComputeShader.comp",
     "main",
-    ShaderCross.ShaderFormat.SPIRV,
-    ShaderStage.Compute
-);
-
-ComputePipeline computePipeline = ComputePipeline.Create(
-    GraphicsDevice,
-    computeShader
+    ShaderCross.ShaderFormat.SPIRV
 );
 
 // Create target texture
-Texture targetTexture = Texture.CreateRenderTarget(
+Texture targetTexture = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     1024,
-    1024
+    1024,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ComputeStorageWrite
 );
 
 // Dispatch compute work
@@ -1163,7 +1175,7 @@ CommandBuffer cmdbuf = GraphicsDevice.AcquireCommandBuffer();
 ComputePass computePass = cmdbuf.BeginComputePass();
 
 computePass.BindComputePipeline(computePipeline);
-computePass.BindComputeTextures(new Texture[] { targetTexture });
+computePass.BindStorageTextures(targetTexture);
 computePass.Dispatch(1024 / 16, 1024 / 16, 1);
 
 cmdbuf.EndComputePass(computePass);
@@ -1180,16 +1192,17 @@ Reference examples: `BasicComputeExample.cs`, `ComputeSpriteBatchExample.cs`
 
 ```csharp
 // Create a 2D render texture
-Texture renderTexture2D = Texture.CreateRenderTarget(
+Texture renderTexture2D = Texture.Create2D(
     GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
     512,
-    512
+    512,
+    TextureFormat.R8G8B8A8Unorm,
+    TextureUsageFlags.ColorTarget | TextureUsageFlags.Sampler
 );
 
 // Render into texture
 RenderPass renderPass = cmdbuf.BeginRenderPass(
-    colorTargetInfo: new ColorTargetInfo(renderTexture2D, Color.Black)
+    new ColorTargetInfo(renderTexture2D, Color.Black)
 );
 
 renderPass.BindGraphicsPipeline(pipeline);
@@ -1206,20 +1219,23 @@ Generate procedural cubemaps (for example, environment maps):
 
 ```csharp
 // Create cubemap render target
-Texture cubemap = Texture.CreateRenderTarget(
+Texture cubemap = Texture.CreateCube(
     GraphicsDevice,
+    512,
     TextureFormat.R8G8B8A8Unorm,
-    512,
-    512,
-    isCube: true
+    TextureUsageFlags.ColorTarget | TextureUsageFlags.Sampler
 );
 
 // Render each of the 6 cubemap faces
 for (int i = 0; i < 6; i++)
 {
+    var colorTargetInfo = new ColorTargetInfo(cubemap, Color.Black)
+    {
+        LayerOrDepthPlane = (uint)i
+    };
+
     RenderPass renderPass = cmdbuf.BeginRenderPass(
-        colorTargetInfo: new ColorTargetInfo(cubemap, Color.Black),
-        cubeFace: (CubeFace)i
+        colorTargetInfo
     );
     // Render this face...
     cmdbuf.EndRenderPass(renderPass);
@@ -1239,9 +1255,6 @@ Reference example: `RenderTextureCubeExample.cs`
 ```csharp
 public override void Update(TimeSpan delta)
 {
-    // Get currently pressed keys
-    KeyCode[] pressedKeys = Inputs.Keyboard.GetPressedKeys();
-
     // Check specific keys
     if (Inputs.Keyboard.IsPressed(KeyCode.Escape))
     {
@@ -1268,25 +1281,12 @@ public override void Update(TimeSpan delta)
 }
 ```
 
-#### Keyboard Events
+#### Text Input Event
 
 ```csharp
 public override void Init()
 {
-    // Subscribe keyboard events
-    Inputs.Keyboard.KeyDown += OnKeyDown;
-    Inputs.Keyboard.KeyUp += OnKeyUp;
-    Inputs.Keyboard.TextInput += OnTextInput;
-}
-
-private void OnKeyDown(KeyCode key)
-{
-    Logger.LogInfo($"Key pressed: {key}");
-}
-
-private void OnKeyUp(KeyCode key)
-{
-    Logger.LogInfo($"Key released: {key}");
+    Inputs.TextInput += OnTextInput;
 }
 
 private void OnTextInput(char inputChar)
@@ -1296,9 +1296,7 @@ private void OnTextInput(char inputChar)
 
 public override void Destroy()
 {
-    Inputs.Keyboard.KeyDown -= OnKeyDown;
-    Inputs.Keyboard.KeyUp -= OnKeyUp;
-    Inputs.Keyboard.TextInput -= OnTextInput;
+    Inputs.TextInput -= OnTextInput;
 }
 ```
 
@@ -1312,10 +1310,11 @@ public override void Destroy()
 public override void Update(TimeSpan delta)
 {
     // Mouse position (relative to window)
-    (int x, int y) = Inputs.Mouse.Position;
+    int x = Inputs.Mouse.X;
+    int y = Inputs.Mouse.Y;
 
     // Wheel
-    int wheelDelta = Inputs.Mouse.WheelDelta;
+    int wheelDelta = Inputs.Mouse.Wheel;
     if (wheelDelta > 0)
     {
         cameraDistance -= zoomSpeed * (float)delta.TotalSeconds;
@@ -1326,19 +1325,20 @@ public override void Update(TimeSpan delta)
     }
 
     // Buttons
-    if (Inputs.Mouse.IsPressed(MouseButton.Left))
+    if (Inputs.Mouse.LeftButton.IsPressed)
     {
         // Left button pressed
     }
 
-    if (Inputs.Mouse.IsPressed(MouseButton.Right))
+    if (Inputs.Mouse.RightButton.IsPressed)
     {
         // Right button pressed
     }
 
     // Relative mouse mode (FPS style)
-    Window.SetRelativeMouseMode(true);
-    (int relX, int relY) = Inputs.Mouse.RelativePosition;
+    Inputs.Mouse.SetRelativeMode(MainWindow, true);
+    int relX = Inputs.Mouse.DeltaX;
+    int relY = Inputs.Mouse.DeltaY;
 }
 ```
 
@@ -1348,30 +1348,32 @@ public override void Update(TimeSpan delta)
 public override void Update(TimeSpan delta)
 {
     // Check connected gamepad
-    if (!Inputs.Gamepad.IsConnected(0))
+    if (!Inputs.GamepadExists(0))
     {
         return;
     }
 
+    var gamepad = Inputs.GetGamepad(0);
+
     // Sticks
-    float leftStickX = Inputs.Gamepad.GetAxis(0, GamepadAxis.LeftX);
-    float leftStickY = Inputs.Gamepad.GetAxis(0, GamepadAxis.LeftY);
+    float leftStickX = gamepad.LeftX.Value;
+    float leftStickY = gamepad.LeftY.Value;
 
     // Apply deadzone
     if (MathF.Abs(leftStickX) < 0.1f) leftStickX = 0;
     if (MathF.Abs(leftStickY) < 0.1f) leftStickY = 0;
 
     // Triggers
-    float leftTrigger = Inputs.Gamepad.GetAxis(0, GamepadAxis.LeftTrigger);
-    float rightTrigger = Inputs.Gamepad.GetAxis(0, GamepadAxis.RightTrigger);
+    float leftTrigger = gamepad.TriggerLeft.Value;
+    float rightTrigger = gamepad.TriggerRight.Value;
 
     // Buttons
-    if (Inputs.Gamepad.IsPressed(0, GamepadButton.Start))
+    if (gamepad.Start.IsPressed)
     {
         PauseGame();
     }
 
-    if (Inputs.Gamepad.IsPressed(0, GamepadButton.A))
+    if (gamepad.South.IsPressed)
     {
         Jump();
     }
@@ -1387,42 +1389,32 @@ Virtual buttons allow keyboard, mouse, and gamepad mapping to logical actions.
 ```csharp
 public class InputManager
 {
-    private Dictionary<string, VirtualButtons> virtualButtons;
+    private readonly Dictionary<string, Func<bool>> actions;
+    private readonly Inputs inputs;
 
     public InputManager(Inputs inputs)
     {
-        virtualButtons = new Dictionary<string, VirtualButtons>
+        this.inputs = inputs;
+
+        actions = new Dictionary<string, Func<bool>>
         {
-            { "Move_Forward", new VirtualButtons(new KeyCode[] { KeyCode.W }) },
-            { "Move_Backward", new VirtualButtons(new KeyCode[] { KeyCode.S }) },
-            { "Move_Left", new VirtualButtons(new KeyCode[] { KeyCode.A }) },
-            { "Move_Right", new VirtualButtons(new KeyCode[] { KeyCode.D }) },
-            { "Jump", new VirtualButtons(
-                new KeyCode[] { KeyCode.Space },
-                new GamepadButton[] { GamepadButton.A }
-            )},
+            { "Move_Forward", () => inputs.Keyboard.IsDown(KeyCode.W) || inputs.GetGamepad(0).DpadUp.IsDown },
+            { "Move_Backward", () => inputs.Keyboard.IsDown(KeyCode.S) || inputs.GetGamepad(0).DpadDown.IsDown },
+            { "Move_Left", () => inputs.Keyboard.IsDown(KeyCode.A) || inputs.GetGamepad(0).DpadLeft.IsDown },
+            { "Move_Right", () => inputs.Keyboard.IsDown(KeyCode.D) || inputs.GetGamepad(0).DpadRight.IsDown },
+            { "Jump", () => inputs.Keyboard.IsPressed(KeyCode.Space) || inputs.GetGamepad(0).South.IsPressed },
         };
     }
 
     public bool IsPressed(string actionName)
     {
-        return virtualButtons[actionName].IsPressed;
-    }
-
-    public void Update()
-    {
-        foreach (var vButton in virtualButtons.Values)
-        {
-            vButton.Update();
-        }
+        return actions[actionName]();
     }
 }
 
 // Usage
 public override void Update(TimeSpan delta)
 {
-    inputManager.Update();
-
     if (inputManager.IsPressed("Move_Forward"))
     {
         MoveForward();
@@ -1447,9 +1439,10 @@ public override void Update(TimeSpan delta)
 class MyGame : Game
 {
     public MyGame() : base(
+        new AppInfo("com.mygame.studio", "MyGame"),
         new WindowCreateInfo { /* ... */ },
-        AudioDeviceCreateInfo.Default(),
-        // ...
+        new FramePacingSettings(),
+        ShaderFormat.SPIRV | ShaderFormat.DXIL | ShaderFormat.MSL | ShaderFormat.DXBC
     ) { }
 }
 ```
@@ -1458,76 +1451,55 @@ class MyGame : Game
 
 ```csharp
 // Load sound file
-AudioBuffer soundEffect = new AudioBuffer(
+AudioBuffer soundEffect = AudioDataWav.CreateBuffer(
     AudioDevice,
     RootTitleStorage,
-    "Assets/Sounds/jump.ogg"
+    "Assets/Sounds/jump.wav"
 );
 
-// Create source voice and play
-SourceVoice sourceVoice = AudioDevice.CreateSourceVoice(soundEffect);
+PersistentVoice sourceVoice = PersistentVoice.Create(AudioDevice, soundEffect.Format);
+sourceVoice.Submit(soundEffect);
 sourceVoice.Play();
 ```
 
 #### Audio Buffers and Streaming Playback
 
 ```csharp
-// Background music (streaming)
-SourceVoice musicVoice = AudioDevice.CreateSourceVoice(
-    AudioFormat.Stereo, 44100
-);
+AudioDataOgg musicData = AudioDataOgg.Create(AudioDevice);
+musicData.Open(RootTitleStorage, "Assets/Music/background.ogg");
 
-// Load OGG music
-AudioBuffer musicBuffer = new AudioBuffer(
-    AudioDevice,
-    RootTitleStorage,
-    "Assets/Music/background.ogg",
-    isStream: true
-);
-
-musicVoice.SubmitBuffer(musicBuffer);
+PersistentVoice musicVoice = PersistentVoice.Create(AudioDevice, musicData.Format);
+musicData.SendTo(musicVoice);
 musicVoice.Play();
 
 // Volume control
-musicVoice.Volume = 0.8f;  // 0-1 range
+musicVoice.SetVolume(0.8f);
 ```
 
 #### Audio Mixing
 
 ```csharp
-// Create submix bus
-SubmixVoice effectsSubmix = AudioDevice.CreateSubmixVoice();
-effectsSubmix.Volume = 0.7f;
+SubmixVoice effectsSubmix = new SubmixVoice(
+    AudioDevice,
+    sourceChannelCount: 2,
+    sampleRate: 44100,
+    processingStage: 0
+);
+effectsSubmix.SetVolume(0.7f);
 
-// Route sound category
-SourceVoice jumpSFX = AudioDevice.CreateSourceVoice();
-jumpSFX.SetOutputVoices(new SendDescriptor[]
-{
-    new SendDescriptor { SubmixVoice = effectsSubmix }
-});
+PersistentVoice jumpSFX = PersistentVoice.Create(AudioDevice, soundEffect.Format);
+jumpSFX.SetOutputVoice(effectsSubmix);
 ```
 
 #### Audio Fade In/Out
 
 ```csharp
-// Create audio tween
-AudioTween volumeTween = new AudioTween(
-    sourceVoice,
-    AudioTween.Property.Volume,
-    startValue: 0f,
-    endValue: 1f,
+// Built-in tween on voices
+sourceVoice.SetVolume(
+    targetValue: 1f,
     duration: 2f,
-    easing: EasingType.Linear
+    easingFunction: MoonWorks.Math.Easing.Function.Linear
 );
-
-// Update tween
-public override void Update(TimeSpan delta)
-{
-    if (volumeTween.Update((float)delta.TotalSeconds))
-    {
-        // tween finished
-    }
-}
 ```
 
 ---
@@ -1556,13 +1528,10 @@ AudioEmitter emitter = new AudioEmitter
 };
 
 // Compute 3D audio parameters
-SourceVoice enemySound = AudioDevice.CreateSourceVoice(...);
-AudioListener.CalculateEffectiveParameters(
-    listener,
-    emitter,
-    out var outputMatrix
-);
-enemySound.SetOutputMatrix(outputMatrix);
+AudioBuffer monoSfx = AudioDataWav.CreateBuffer(AudioDevice, RootTitleStorage, "Assets/Sounds/enemy_mono.wav");
+PersistentVoice enemySound = PersistentVoice.Create(AudioDevice, monoSfx.Format);
+enemySound.Submit(monoSfx, loop: true);
+enemySound.Apply3D(listener, emitter);
 ```
 
 ---
@@ -1573,41 +1542,26 @@ enemySound.SetOutputMatrix(outputMatrix);
 
 ```csharp
 // Load video file
-VideoAV1 video = new VideoAV1(
+VideoAV1 video = VideoAV1.Create(
+    GraphicsDevice,
     VideoDevice,
     RootTitleStorage,
-    "Assets/Videos/intro.ogv"
+    "Assets/Videos/intro.obu",
+    25
 );
 
-// Get video frame
-YUVFramebuffer yuvFramebuffer = video.GetFrame();
-
-// Create render texture for YUV frame
-Texture yuvTexture = Texture.CreateRenderTarget(
-    GraphicsDevice,
-    TextureFormat.R8G8B8A8Unorm,
-    yuvFramebuffer.Width,
-    yuvFramebuffer.Height
-);
+video.Load(loop: false);
+video.Play();
 ```
 
 #### Video Sync
 
 ```csharp
-private double videoTime = 0;
 private VideoAV1 video;
 
 public override void Update(TimeSpan delta)
 {
-    videoTime += delta.TotalSeconds;
-
-    // Track video time
-    video.UpdateFrame(videoTime);
-
-    if (video.IsFinished)
-    {
-        // video finished
-    }
+    video.Update(delta);
 }
 ```
 
@@ -1628,16 +1582,19 @@ public override void Init()
 {
     primaryWindow = MainWindow;
 
-    // Claim extra window
-    secondaryWindow = Window.ClaimWindow(
+    // Create and claim extra window
+    secondaryWindow = new Window(
         new WindowCreateInfo
         {
             WindowWidth = 800,
             WindowHeight = 600,
             WindowTitle = "Editor Window",
             ScreenMode = ScreenMode.Windowed
-        }
+        },
+        0
     );
+
+    GraphicsDevice.ClaimWindow(secondaryWindow);
 }
 
 public override void Draw(double alpha)
@@ -1657,8 +1614,8 @@ public override void Draw(double alpha)
 
 public override void Destroy()
 {
-    // Release claimed window
-    Window.UnclaimWindow(secondaryWindow);
+    GraphicsDevice.UnclaimWindow(secondaryWindow);
+    secondaryWindow.Dispose();
 }
 ```
 
@@ -1669,37 +1626,31 @@ public override void Destroy()
 #### TitleStorage and UserStorage
 
 ```csharp
-// TitleStorage: application assets directory (read-only)
-var files = RootTitleStorage.GetFilesInDirectory("Assets/Textures");
-foreach (string file in files)
+// TitleStorage: read-only file IO
+if (RootTitleStorage.GetFileSize("Assets/Shaders/basic.vert", out ulong shaderSize))
 {
-    Logger.LogInfo($"Found texture: {file}");
+    byte[] shaderBytes = new byte[(int)shaderSize];
+    RootTitleStorage.ReadFile("Assets/Shaders/basic.vert", shaderBytes);
 }
-
-// Read content
-byte[] fileData = RootTitleStorage.ReadAllBytes("Assets/Shaders/basic.vert");
-
-// UserStorage: user data directory (read/write)
-// Save game
-byte[] saveGameData = SerializeSaveGame();
-UserStorage.WriteAllBytes("SaveGames/game_slot_1.sav", saveGameData);
-
-// Load game
-byte[] loadedData = UserStorage.ReadAllBytes("SaveGames/game_slot_1.sav");
-LoadGame(loadedData);
 ```
 
 #### Asynchronous File Operations
 
 ```csharp
-// Async read/write
-ResultToken readToken = UserStorage.ReadAllBytesAsync("SaveGames/game.sav");
+using System.Runtime.InteropServices;
+
+CommandBuffer storageCmd = UserStorage.AcquireCommandBuffer();
+ResultToken readToken = storageCmd.ReadFile("SaveGames/game.sav");
+UserStorage.Submit(storageCmd);
 
 public override void Update(TimeSpan delta)
 {
-    if (readToken.IsComplete)
+    if (readToken.Result == Result.Success)
     {
-        byte[] data = readToken.GetResult<byte[]>();
+        byte[] data = new byte[(int)readToken.Size];
+        Marshal.Copy(readToken.Buffer, data, 0, data.Length);
+        unsafe { NativeMemory.Free((void*)readToken.Buffer); }
+        UserStorage.ReleaseToken(readToken);
         LoadGameData(data);
     }
 }
@@ -1719,7 +1670,7 @@ foreach (var obj in gameObjects)
 {
     renderPass.BindGraphicsPipeline(pipeline);
     renderPass.BindVertexBuffers(obj.VertexBuffer);
-    renderPass.DrawPrimitives(...);
+    renderPass.DrawPrimitives(obj.VertexCount, 1, 0, 0);
 }
 
 // Better: instancing or batching
@@ -1730,7 +1681,7 @@ foreach (var obj in gameObjects)
 }
 
 // Use instanceCount > 1 with shared geometry
-renderPass.DrawPrimitives(vertexCount, instanceCount: transforms.Count, ...)
+renderPass.DrawPrimitives(vertexCount, (uint)transforms.Count, 0, 0)
 ```
 
 #### Buffer Reuse
