@@ -171,9 +171,9 @@ class MyFirstGame : Game
 
 **顶点着色器** (triangle.vert, 使用 HLSL)：
 ```hlsl
-cbuffer MatrixBlock : register(b0)
+cbuffer UniformBlock : register(b0, space1)
 {
-    float4x4 ViewProjection;
+    float4x4 ViewProjection : packoffset(c0);
 };
 
 struct VS_INPUT
@@ -1837,3 +1837,4 @@ vec4 color = texture(MainTexture, uv);
 **最后更新**: 2026年4月1日  
 **版本**: 1.0  
 **维护者**: StarWorks 社区
+
