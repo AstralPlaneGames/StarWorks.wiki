@@ -171,9 +171,9 @@ To render a triangle, you need:
 
 **Vertex Shader** (triangle.vert, HLSL):
 ```hlsl
-cbuffer MatrixBlock : register(b0)
+cbuffer UniformBlock : register(b0, space1)
 {
-    float4x4 ViewProjection;
+    float4x4 ViewProjection : packoffset(c0);
 };
 
 struct VS_INPUT
