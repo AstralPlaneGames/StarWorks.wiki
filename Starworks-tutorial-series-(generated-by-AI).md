@@ -191,7 +191,7 @@ struct VS_OUTPUT
 VS_OUTPUT main(VS_INPUT input)
 {
     VS_OUTPUT output;
-    output.Position = mul(float4(input.Position, 1.0), ViewProjection);
+    output.Position = mul(ViewProjection, float4(input.Position, 1.0));
     output.Color = input.Color;
     return output;
 }
